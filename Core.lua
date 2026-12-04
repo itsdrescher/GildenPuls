@@ -6,12 +6,13 @@ local ADDON, ns = ...
 
 local PREFIX      = "GildenPuls"   -- max. 16 Zeichen
 local MAX_EVENTS  = 500            -- so viele Events bleiben im Verlauf gespeichert
-local ROSTER_POLL = 20             -- Sekunden zwischen Roster-Abfragen
+local ROSTER_POLL = 10             -- Sekunden zwischen Roster-Abfragen (WoW drosselt auf ~10 s)
 ns.MAX_LEVEL      = 60
 
 ns.addonUsers = {}   -- [Schlüssel] = { name = Name-Realm, v = Version }
-ns.reported   = {}   -- [Name-Realm] = höchstes bereits gemeldetes Level
-ns.lastDeath  = {}   -- [Name-Realm] = GetTime() des letzten gemeldeten Todes
+ns.reported   = {}   -- [Schlüssel] = höchstes bereits gemeldetes Level (wird gespeichert)
+ns.lastDeath  = {}   -- [Schlüssel] = GetTime() des letzten gemeldeten Todes
+ns.seenEvents = {}   -- [Sitzung:Nummer] = true → jede Meldung wird nur einmal angezeigt
 ns.classOf    = {}   -- [Name-Realm] = Klassen-Token (z. B. "WARRIOR")
 
 ---------------------------------------------------------------------------
@@ -33,9 +34,13 @@ local defaults = {
     duration      = 7,
     scale         = 1,
     showJoinLeave = true,
+    sleepAuras    = { "schlafsack", "sleeping bag" },   -- Buff-Namen (Teilwort) für den Schlafsack-Tracker
   },
   guild  = nil,
   roster = {},   -- [Name-Realm] = Level (letzter bekannter Stand)
+  reported = {}, -- [Schlüssel] = höchstes gemeldetes Level (auch über Neustarts hinweg)
+  stats  = {},   -- [Schlüssel] = eigene Statistiken je Charakter
+  members = {},  -- [Schlüssel] = zuletzt empfangene Statistiken anderer Gildenmitglieder
   events = {},   -- Verlauf, Grundlage für spätere Statistiken/Website
 }
 
@@ -122,11 +127,12 @@ local function ReportLevel(name, level, classFile, zone, source)
   })
 end
 
-local function ReportDeath(name, level, classFile, zone, killer)
+local function ReportDeath(name, level, classFile, zone, killer, hasId)
   local k = Key(name)
   if not k then return end
   local now = GetTime()
-  if ns.lastDeath[k] and now - ns.lastDeath[k] < 20 then return end   -- doppelte Meldung
+  -- Meldungen mit Nummer sind schon eindeutig; bei alten Versionen ohne Nummer: 60-s-Sperre
+  if ns.lastDeath[k] and now - ns.lastDeath[k] < (hasId and 5 or 60) then return end
   ns.lastDeath[k] = now
   if classFile then ns.classOf[k] = classFile end
   ns.Fire({
@@ -140,62 +146,120 @@ end
 ---------------------------------------------------------------------------
 -- Kommunikation mit anderen Addon-Nutzern in der Gilde
 ---------------------------------------------------------------------------
--- In WoW Forever können Addon-Nachrichten zeitweise gesperrt sein (z. B. im Kampf).
--- Dann landen sie in einer Warteschlange und werden später nachgeschickt.
-local queue = {}
+-- In WoW Forever können Addon-Nachrichten zeitweise gesperrt sein (z. B. im Kampf),
+-- außerdem drosselt WoW zu viele Nachrichten. Dann landen sie in einer Warteschlange.
+-- Wichtige Meldungen (Level, Tod) stehen dort immer vorne.
+local queue = {}   -- { msg, channel, prio }
 
-local function TrySend(msg)
+local function TrySend(msg, channel)
   if C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
     return false
   end
-  local ok, res = pcall(C_ChatInfo.SendAddonMessage, PREFIX, msg, "GUILD")
+  local ok, res = pcall(C_ChatInfo.SendAddonMessage, PREFIX, msg, channel or "GUILD")
   if not ok then return false end
   return res == nil or res == true or res == 0
 end
 
 ns.TrySend = function(msg) return IsInGuild() and TrySend(msg) end
 
-local function Send(msg)
-  if not IsInGuild() then return end
-  if #queue > 0 or not TrySend(msg) then
-    if #queue < 20 then queue[#queue + 1] = msg end
+local function Send(msg, channel, prio)
+  channel = channel or "GUILD"
+  if channel == "GUILD" and not IsInGuild() then return end
+  if #queue == 0 and TrySend(msg, channel) then return end
+  local item = { msg = msg, channel = channel, prio = prio }
+  if prio then
+    local pos = 1
+    while queue[pos] and queue[pos].prio do pos = pos + 1 end
+    table.insert(queue, pos, item)
+  else
+    queue[#queue + 1] = item
   end
+  while #queue > 30 do table.remove(queue) end   -- unwichtige hinten fallen zuerst weg
 end
+ns.Send = Send
 
 local function FlushQueue()
-  while #queue > 0 and IsInGuild() do
-    if not TrySend(queue[1]) then return end
+  while #queue > 0 do
+    local item = queue[1]
+    if not TrySend(item.msg, item.channel) then return end
     table.remove(queue, 1)
   end
 end
+ns.FlushQueue = FlushQueue
 
-local function OnAddonMessage(prefix, msg, _, sender)
+-- Fortlaufende Nummer je Meldung: Empfänger zeigen jede Nummer nur einmal an,
+-- auch wenn WoW eine Nachricht doppelt zustellt oder sie nachgeschickt wird.
+local eventNo = 0
+local function NextId() eventNo = eventNo + 1; return eventNo end
+
+local function SeenBefore(sid, eid)
+  if not sid or not eid or eid == "" then return false end
+  local id = sid .. ":" .. eid
+  if ns.seenEvents[id] then return true end
+  ns.seenEvents[id] = true
+  return false
+end
+
+-- Versionsvergleich "v1.2.3" → hinweisen, wenn jemand eine neuere Version hat
+local function VersionNumber(v)
+  local a, b, c = tostring(v or ""):match("^v?(%d+)%.(%d+)%.?(%d*)")
+  if not a then return nil end
+  return tonumber(a) * 10000 + tonumber(b) * 100 + (tonumber(c) or 0)
+end
+local updateHinted = false
+local function CheckVersion(theirs)
+  local mine, other = VersionNumber(ns.VERSION), VersionNumber(theirs)
+  if mine and other and other > mine and not updateHinted then
+    updateHinted = true
+    Print(("Neue Version |cffffffff%s|r verfügbar (du hast %s) – bitte in WowUp/CurseForge aktualisieren."):format(theirs, ns.VERSION))
+  end
+end
+
+local lastHi = 0
+
+local function OnAddonMessage(prefix, msg, channel, sender)
   if prefix ~= PREFIX then return end
   sender = Normalize(sender)
   if not sender then return end
 
   local p = { strsplit(";", msg) }
   local cmd, a, b, c, d = p[1], p[2], p[3], p[4], p[5]
-  -- Sitzungskennung steht je nach Nachricht an anderer Stelle
-  local SID_POS = { HELLO = 3, HI = 3, LVL = 5, DIE = 6, POS = 9 }
+  -- Sitzungskennung (und Meldungsnummer) stehen je nach Nachricht an anderer Stelle
+  local SID_POS = { HELLO = 3, HI = 3, LVL = 5, DIE = 6, POS = 9, STAT = 13, MS = 4, DGN = 3 }
+  local EID_POS = { LVL = 6, DIE = 7 }
   local sid = SID_POS[cmd] and p[SID_POS[cmd]] or nil
+  if sid == "" then sid = nil end
 
   -- Eigene Nachricht? (kommt bei WoW immer auch an einen selbst zurück)
   if sid == ns.session or Key(sender) == Key(ns.me) then return end
   local short = sender:match("^[^-]+")
   if short == UnitName("player") and not sid then return end   -- ältere Version ohne Kennung
 
+  if EID_POS[cmd] and SeenBefore(sid, p[EID_POS[cmd]]) then return end   -- schon angezeigt
+
   if cmd == "LVL" then
     ReportLevel(sender, tonumber(a), (b ~= "" and b) or nil, c, "addon")
   elseif cmd == "DIE" then
-    ReportDeath(sender, tonumber(a), (b ~= "" and b) or nil, c, d)
+    ReportDeath(sender, tonumber(a), (b ~= "" and b) or nil, c, d, p[EID_POS.DIE] ~= nil and p[EID_POS.DIE] ~= "")
   elseif cmd == "HELLO" then
     ns.addonUsers[Key(sender)] = { name = sender, v = a }
-    Send(("HI;%s;%s"):format(ns.VERSION, ns.session))
+    CheckVersion(a)
+    -- nicht alle gleichzeitig antworten (sonst bremst WoW die Nachrichten aus)
+    if GetTime() - lastHi > 30 then
+      lastHi = GetTime()
+      C_Timer.After(1 + math.random() * 4, function() Send(("HI;%s;%s"):format(ns.VERSION, ns.session)) end)
+    end
   elseif cmd == "HI" then
     ns.addonUsers[Key(sender)] = { name = sender, v = a }
+    CheckVersion(a)
   elseif cmd == "POS" and ns.OnPosition then
     ns.OnPosition(sender, p)
+  elseif cmd == "STAT" and ns.OnStats then
+    ns.OnStats(sender, p)
+  elseif cmd == "MS" and ns.OnMilestone then
+    ns.OnMilestone(sender, p)
+  elseif cmd == "DGN" and ns.OnDungeonCall and (channel == "PARTY" or channel == "RAID" or channel == "INSTANCE_CHAT") then
+    ns.OnDungeonCall(sender, p)
   end
 end
 
@@ -226,15 +290,15 @@ end
 local function OnPlayerLevelUp(level)
   local class, zone = MyClass(), Clean(Zone())
   ReportLevel(ns.me, level, class, zone, "self")
-  Send(("LVL;%d;%s;%s;%s"):format(level, class or "", zone, ns.session))
+  Send(("LVL;%d;%s;%s;%s;%d"):format(level, class or "", zone, ns.session, NextId()), "GUILD", true)
 end
 
 local function OnPlayerDead()
   local killer = ""
   if ns.lastHit and GetTime() - ns.lastHit.t < 15 then killer = Clean(ns.lastHit.name) end
   local level, class, zone = UnitLevel("player"), MyClass(), Clean(Zone())
-  ReportDeath(ns.me, level, class, zone, killer)
-  Send(("DIE;%d;%s;%s;%s;%s"):format(level, class or "", zone, killer, ns.session))
+  ReportDeath(ns.me, level, class, zone, killer, true)
+  Send(("DIE;%d;%s;%s;%s;%s;%d"):format(level, class or "", zone, killer, ns.session, NextId()), "GUILD", true)
 end
 
 ---------------------------------------------------------------------------
@@ -250,6 +314,10 @@ local function RequestRoster()
   end
 end
 
+-- Beitritte/Austritte erst melden, wenn zwei Abfragen hintereinander dasselbe zeigen
+-- (WoW liefert die Gildenliste manchmal unvollständig).
+local pendingJoin, pendingLeave = {}, {}
+
 local function ScanRoster()
   if not IsInGuild() then return end
   local guildName = GetGuildInfo("player")
@@ -258,55 +326,78 @@ local function ScanRoster()
   local db = ns.db
   if db.guild ~= guildName then          -- neue Gilde → frischer Stand
     db.guild, db.roster, ns.rosterReady = guildName, {}, false
+    wipe(db.reported); wipe(pendingJoin); wipe(pendingLeave)
   end
 
-  local total = GetNumGuildMembers()
+  local total, _, online = GetNumGuildMembers()
   if not total or total == 0 then return end
+  -- Ist in der Gildenliste "Offline-Mitglieder anzeigen" aus, liefert WoW nur die
+  -- Online-Mitglieder. Dann dürfen Fehlende NICHT als Austritt gelten.
+  local showOffline = (GetGuildRosterShowOffline == nil) or GetGuildRosterShowOffline()
+  local count = showOffline and total or (online or total)
 
   local roster  = db.roster
   local initial = not ns.rosterReady     -- erster Scan der Sitzung: still abgleichen
-  local seen, joins = {}, {}
+  local seen, seenCount = {}, 0
+  local joins = {}
 
-  for i = 1, total do
+  for i = 1, count do
     local name, _, _, level, _, zone, _, _, _, _, classFile = GetGuildRosterInfo(i)
     name = Normalize(name)
     if name then
       seen[name] = true
-      if classFile then ns.classOf[Key(name)] = classFile end
+      seenCount = seenCount + 1
+      local k = Key(name)
+      if classFile then ns.classOf[k] = classFile end
       local old = roster[name]
       if not initial then
         if old == nil then
-          joins[#joins + 1] = { type = "JOIN", name = name, level = level, class = classFile }
+          if pendingJoin[name] then
+            pendingJoin[name] = nil
+            joins[#joins + 1] = { type = "JOIN", name = name, level = level, class = classFile }
+          else
+            pendingJoin[name] = true
+          end
         elseif level and level > old then
           ReportLevel(name, level, classFile, zone, "roster")
         end
       end
-      if level then
+      pendingLeave[name] = nil
+      if level and (old ~= nil or initial or not pendingJoin[name]) then
         roster[name] = level
-        local k = Key(name)
-        if (ns.reported[k] or 0) < level then ns.reported[k] = level end
+        -- neu erstellter Charakter mit gleichem Namen: Stand zurücksetzen
+        if (ns.reported[k] or 0) < level or (old and level < old) then ns.reported[k] = level end
       end
     end
   end
 
   local quiet = not db.settings.showJoinLeave
+  local complete = showOffline and seenCount >= total * 0.9
   if initial then
-    for name in pairs(roster) do
-      if not seen[name] then roster[name] = nil end
+    if complete then
+      for name in pairs(roster) do
+        if not seen[name] then roster[name] = nil end
+      end
     end
   else
-    -- Schutz vor unvollständig geladenen Listen: große Sprünge nicht melden
     if #joins <= 3 then
       for _, ev in ipairs(joins) do ns.Fire(ev, quiet) end
     end
-    local missing = {}
-    for name in pairs(roster) do
-      if not seen[name] then missing[#missing + 1] = name end
-    end
-    if #missing <= 3 then
-      for _, name in ipairs(missing) do
-        roster[name] = nil
-        ns.Fire({ type = "LEAVE", name = name, class = ns.classOf[Key(name)] }, quiet)
+    if complete then
+      local missing = {}
+      for name in pairs(roster) do
+        if not seen[name] then missing[#missing + 1] = name end
+      end
+      if #missing <= 3 then
+        for _, name in ipairs(missing) do
+          if pendingLeave[name] then
+            pendingLeave[name] = nil
+            roster[name] = nil
+            ns.Fire({ type = "LEAVE", name = name, class = ns.classOf[Key(name)] }, quiet)
+          else
+            pendingLeave[name] = true
+          end
+        end
       end
     end
   end
@@ -324,11 +415,12 @@ frame:SetScript("OnEvent", function(self, event, ...)
     GildenPulsDB = GildenPulsDB or {}
     CopyDefaults(defaults, GildenPulsDB)
     ns.db = GildenPulsDB
+    ns.reported = ns.db.reported
     C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
     self:UnregisterEvent("ADDON_LOADED")
     for _, e in ipairs({
       "PLAYER_LOGIN", "PLAYER_LEVEL_UP", "PLAYER_DEAD", "CHAT_MSG_ADDON",
-      "GUILD_ROSTER_UPDATE", "PLAYER_GUILD_UPDATE",
+      "GUILD_ROSTER_UPDATE", "PLAYER_GUILD_UPDATE", "PLAYER_REGEN_ENABLED",
     }) do self:RegisterEvent(e) end
     if ns.hasCombatLog then
       -- pcall: falls das Event in einem Client gesperrt ist, läuft der Rest weiter
@@ -344,9 +436,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
     ns.reported[Key(ns.me)] = UnitLevel("player")
     if ns.InitUI then ns.InitUI() end
     if ns.InitMap then ns.InitMap() end
+    if ns.InitStats then ns.InitStats() end
     RequestRoster()
     C_Timer.NewTicker(ROSTER_POLL, RequestRoster)
-    C_Timer.NewTicker(2, FlushQueue)
+    C_Timer.NewTicker(1, FlushQueue)
     C_Timer.After(5, function() Send(("HELLO;%s;%s"):format(ns.VERSION, ns.session)) end)
     Print(("v%s geladen – |cffffffff/gp|r für Befehle."):format(ns.VERSION))
 
@@ -362,6 +455,8 @@ frame:SetScript("OnEvent", function(self, event, ...)
     ScanRoster()
   elseif event == "PLAYER_GUILD_UPDATE" then
     RequestRoster()
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    C_Timer.After(0.5, FlushQueue)   -- Kampf vorbei → wartende Meldungen sofort raus
   end
 end)
 
@@ -375,8 +470,11 @@ local TESTS = {
   tod    = { type = "DEATH", name = "Testpriester", level = 14, class = "PRIEST", zone = "Wald von Elwynn", killer = "Hogger" },
   join   = { type = "JOIN", name = "Neuling", level = 1, class = "PALADIN" },
   leave  = { type = "LEAVE", name = "Abtrünniger", class = "ROGUE" },
+  strecke = { type = "STAT", kind = "walk", value = 50, name = "Testläuferin", class = "DRUID" },
+  schlaf = { type = "STAT", kind = "sleep", value = 3, name = "Testschläfer", class = "WARLOCK" },
+  dungeon = { type = "DUNGEON", phase = "go", dungeon = "Todesminen", wait = 1380, late = "Testheld" },
 }
-local TEST_ORDER = { "level", "meilenstein", "max", "tod", "join", "leave" }
+local TEST_ORDER = { "level", "meilenstein", "max", "tod", "join", "leave", "strecke", "schlaf", "dungeon" }
 
 local function ShowTest(key)
   local ev = {}
@@ -386,7 +484,11 @@ local function ShowTest(key)
 end
 
 local HELP = {
-  "|cffffffff/gp test|r [level|meilenstein|max|tod|join|leave] – Beispiel-Pop-ups zeigen",
+  "|cffffffff/gp test|r [level|meilenstein|max|tod|join|leave|strecke|schlaf|dungeon] – Beispiel-Pop-ups zeigen",
+  "|cffffffff/gp stats|r [Name] – Statistiken (Strecke, Schlafsack, Würfeln, Wartezeit)",
+  "|cffffffff/gp top|r [laufen|reiten|geist|schlaf|wuerfel|gewinne|beute|warten] – Bestenliste der Gilde",
+  "|cffffffff/gp dungeon|r [Name] – Dungeon ausmachen: Wartezeit läuft bis zum ersten Kampf drinnen",
+  "|cffffffff/gp schlaf|r – Buffs anzeigen (für den Schlafsack-Tracker); |cffffffff/gp schlaf add Name|r",
   "|cffffffff/gp test karte|r – Beispiel-Gildenmitglieder auf der Weltkarte",
   "|cffffffff/gp karte|r – wer gerade seine Position sendet",
   "|cffffffff/gp unlock|r / |cffffffff/gp lock|r – Position verschieben / fixieren",
@@ -417,6 +519,14 @@ SlashCmdList.GILDENPULS = function(input)
     end
   elseif cmd == "karte" and ns.MapInfo then
     ns.MapInfo()
+  elseif (cmd == "stats" or cmd == "statistik") and ns.ShowStats then
+    ns.ShowStats(arg)
+  elseif (cmd == "top" or cmd == "rangliste") and ns.ShowTop then
+    ns.ShowTop(arg)
+  elseif cmd == "dungeon" and ns.CallDungeon then
+    ns.CallDungeon((input or ""):match("^%S+%s*(.-)$"))
+  elseif cmd == "schlaf" and ns.SleepCommand then
+    ns.SleepCommand((input or ""):match("^%S+%s*(.-)$"))
   elseif cmd == "unlock" then
     ns.SetLocked(false); Print("Entsperrt – Rahmen mit der Maus verschieben, dann |cffffffff/gp lock|r.")
   elseif cmd == "lock" then

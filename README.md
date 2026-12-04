@@ -7,24 +7,37 @@ Zeigt Pop-ups im Spielbild, wenn jemand aus der Gilde:
 - **stirbt** – inkl. Gegner bzw. Ursache (Sturz, Ertrinken …) und Gebiet
 - der Gilde **beitritt** oder sie **verlässt**
 
+Dazu kommen **Gilden-Statistiken** (ab v1.1) – jeder zählt für sich, die Werte gehen alle 5 Minuten an die Gilde:
+
+- **Strecke** – zu Fuß, beritten, per Flugroute und als Geist (Pop-up alle 10 km zu Fuß)
+- **Schlafsack** – Zeit im Schlafsack, erkannt am Buff-Namen (Pop-up jede volle Stunde)
+- **Würfeln** – wie oft `/roll`, wie viele Würfelrunden gewonnen, wie oft Bedarf/Gier und wie oft Beute gewonnen
+- **Wartezeit** – wie lange es vom Ausmachen eines Dungeons (`/gp dungeon`) bzw. vom Betreten bis zum ersten Kampf gedauert hat
+
 Alle Events werden gespeichert (`GildenPulsDB`) – Grundlage für die spätere Statistik-Seite.
 
 ## So funktioniert's
 
 | Event | Mit Addon beim Spieler | Ohne Addon beim Spieler |
 |---|---|---|
-| Level-Up | sofort | mit bis zu ~20 s Verzögerung (über die Gildenliste) |
+| Level-Up | sofort | mit bis zu ~10–20 s Verzögerung (über die Gildenliste) |
 | Tod | sofort, mit Ursache | ❌ nicht erkennbar |
 | Beitritt / Austritt | über die Gildenliste | über die Gildenliste |
 
 → Je mehr Gildenmitglieder das Addon installieren, desto vollständiger der Ticker.
+
+Statistiken gibt es nur von Mitgliedern mit GildenPuls ab v1.1. Strecke wird im Dungeon nicht gezählt (dort gibt WoW keine Position her).
 
 ## Befehle
 
 | Befehl | Funktion |
 |---|---|
 | `/gp test` | alle Beispiel-Pop-ups nacheinander |
-| `/gp test tod` | einzelnes Beispiel (`level`, `meilenstein`, `max`, `tod`, `join`, `leave`) |
+| `/gp test tod` | einzelnes Beispiel (`level`, `meilenstein`, `max`, `tod`, `join`, `leave`, `strecke`, `schlaf`, `dungeon`) |
+| `/gp stats` / `/gp stats Name` | eigene Statistik bzw. die eines Gildenmitglieds |
+| `/gp top laufen` | Bestenliste (`laufen`, `reiten`, `geist`, `schlaf`, `wuerfel`, `gewinne`, `beute`, `warten`) |
+| `/gp dungeon Todesminen` | Dungeon ausmachen – Timer läuft bei allen in der Gruppe bis zum ersten Kampf im Dungeon |
+| `/gp schlaf` | zeigt deine Buffs und ob der Schlafsack erkannt wird; `/gp schlaf add Name` ergänzt den Buff-Namen |
 | `/gp unlock` / `/gp lock` | Position verschieben / speichern |
 | `/gp scale 1.2` | Größe |
 | `/gp dauer 7` | Anzeigedauer in Sekunden |

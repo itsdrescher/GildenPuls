@@ -33,6 +33,7 @@ local function MyWorldPos()
   if not ok4 or type(x) ~= "number" or type(y) ~= "number" or IsSecret(x) or IsSecret(y) then return end
   return cont, x, y, mapID
 end
+ns.MyWorldPos = MyWorldPos
 
 local function ClassColor(class)
   local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]

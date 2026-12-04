@@ -21,6 +21,9 @@ local STYLES = {
   DEATH     = { title = "GESTORBEN",         icon = "Interface\\Icons\\Ability_Rogue_FeignDeath",     color = { 0.85, 0.10, 0.10 }, sound = "RAID_WARNING" },
   JOIN      = { title = "NEU IN DER GILDE",  icon = "Interface\\Icons\\Ability_Warrior_BattleShout",  color = { 0.20, 0.80, 0.30 }, sound = "IG_PLAYER_INVITE" },
   LEAVE     = { title = "GILDE VERLASSEN",   icon = "Interface\\Icons\\Ability_Rogue_Sprint",         color = { 0.55, 0.55, 0.55 } },
+  WALK      = { title = "UNTERWEGS",         icon = "Interface\\Icons\\Ability_Rogue_Sprint",         color = { 0.30, 0.75, 1.00 }, sound = "READY_CHECK" },
+  SLEEP     = { title = "AUSGESCHLAFEN",     icon = "Interface\\Icons\\Spell_Nature_Sleep",           color = { 0.55, 0.45, 1.00 }, sound = "READY_CHECK" },
+  DUNGEON   = { title = "DUNGEON",           icon = "Interface\\Icons\\INV_Misc_Key_14",              color = { 0.95, 0.60, 0.20 }, sound = "READY_CHECK" },
 }
 
 local function StyleKey(ev)
@@ -28,6 +31,7 @@ local function StyleKey(ev)
     if ev.level and ev.level >= ns.MAX_LEVEL then return "MAX" end
     if ev.level and ev.level % 10 == 0 then return "MILESTONE" end
   end
+  if ev.type == "STAT" then return ev.kind == "sleep" and "SLEEP" or "WALK" end
   return ev.type
 end
 
@@ -55,6 +59,19 @@ local function Lines(ev)
     return ("%s ist der Gilde beigetreten"):format(who), "Willkommen!"
   elseif ev.type == "LEAVE" then
     return ("%s hat die Gilde verlassen"):format(who), nil
+  elseif ev.type == "STAT" then
+    if ev.kind == "sleep" then
+      return ("%s hat schon |cffffffff%d Std.|r im Schlafsack gepennt"):format(who, ev.value or 0), "Zzz …"
+    end
+    return ("%s ist schon |cffffffff%d km|r zu Fuß gelaufen"):format(who, ev.value or 0), "Gesamtstrecke zu Fuß"
+  elseif ev.type == "DUNGEON" then
+    local name = ev.dungeon or "Dungeon"
+    if ev.phase == "start" then
+      local by = ev.by and (" von " .. ns.Short(ev.by)) or ""
+      return ("%s ausgemacht%s"):format(name, by), "Wartezeit läuft …"
+    end
+    return ("%s geht los!"):format(name),
+      ("Gewartet: %s"):format(ns.FormatTime and ns.FormatTime(ev.wait) or (math.floor((ev.wait or 0) / 60) .. " Min."))
   end
   return who, nil
 end
