@@ -4,6 +4,8 @@
 ## Author: itsdrescher
 ## Version: @project-version@
 ## SavedVariables: GildenPulsDB
+## IconTexture: Interface\AddOns\GildenPuls\icon
+## AddonCompartmentFunc: GildenPuls_OnCompartmentClick
 ## X-Curse-Project-ID: 1781299
 ## X-Wago-ID: 4N2bdQNL
 
@@ -11,3 +13,4 @@ Core.lua
 UI.lua
 Map.lua
 Stats.lua
+Window.lua

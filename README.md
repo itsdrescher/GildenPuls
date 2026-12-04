@@ -32,6 +32,9 @@ Statistiken gibt es nur von Mitgliedern mit GildenPuls ab v1.1. Strecke wird im 
 
 | Befehl | Funktion |
 |---|---|
+| `/gp` | **Übersichtsfenster**: Reiter „Gilde“ (alle Statistiken, Spalte anklicken = sortieren) und „Verlauf“ |
+| `/gp minimap` | Minimap-Knopf ein/aus (Links: Übersicht · Rechts: Verlauf · Shift-Klick: Pop-ups verschieben) |
+| `/gp hilfe` | alle Befehle im Chat |
 | `/gp test` | alle Beispiel-Pop-ups nacheinander |
 | `/gp test tod` | einzelnes Beispiel (`level`, `meilenstein`, `max`, `tod`, `join`, `leave`, `strecke`, `schlaf`, `dungeon`) |
 | `/gp stats` / `/gp stats Name` | eigene Statistik bzw. die eines Gildenmitglieds |

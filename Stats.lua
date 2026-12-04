@@ -46,6 +46,7 @@ local function FormatTime(sec)
   return ("%d Sek."):format(sec)
 end
 ns.FormatTime = FormatTime
+ns.FormatKm = FormatKm
 
 ---------------------------------------------------------------------------
 -- Meilensteine (Pop-up bei einem selbst und bei allen in der Gilde)

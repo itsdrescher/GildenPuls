@@ -437,11 +437,12 @@ frame:SetScript("OnEvent", function(self, event, ...)
     if ns.InitUI then ns.InitUI() end
     if ns.InitMap then ns.InitMap() end
     if ns.InitStats then ns.InitStats() end
+    if ns.InitWindow then ns.InitWindow() end
     RequestRoster()
     C_Timer.NewTicker(ROSTER_POLL, RequestRoster)
     C_Timer.NewTicker(1, FlushQueue)
     C_Timer.After(5, function() Send(("HELLO;%s;%s"):format(ns.VERSION, ns.session)) end)
-    Print(("v%s geladen – |cffffffff/gp|r für Befehle."):format(ns.VERSION))
+    Print(("v%s geladen – |cffffffff/gp|r öffnet die Übersicht, |cffffffff/gp hilfe|r zeigt alle Befehle."):format(ns.VERSION))
 
   elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
     if ns.hasCombatLog then pcall(OnCombatLog) end
@@ -484,6 +485,8 @@ local function ShowTest(key)
 end
 
 local HELP = {
+  "|cffffffff/gp|r – Übersichtsfenster (Gilden-Statistiken und Verlauf), auch über den Minimap-Knopf",
+  "|cffffffff/gp minimap|r – Minimap-Knopf ein/aus",
   "|cffffffff/gp test|r [level|meilenstein|max|tod|join|leave|strecke|schlaf|dungeon] – Beispiel-Pop-ups zeigen",
   "|cffffffff/gp stats|r [Name] – Statistiken (Strecke, Schlafsack, Würfeln, Wartezeit)",
   "|cffffffff/gp top|r [laufen|reiten|geist|schlaf|wuerfel|gewinne|beute|warten] – Bestenliste der Gilde",
@@ -507,7 +510,11 @@ SlashCmdList.GILDENPULS = function(input)
   local cmd, arg = (input or ""):lower():match("^(%S*)%s*(.-)$")
   local s = ns.db.settings
 
-  if cmd == "test" then
+  if cmd == "" or cmd == "fenster" or cmd == "window" then
+    if ns.ToggleWindow then ns.ToggleWindow() end
+  elseif cmd == "minimap" then
+    if ns.ToggleMinimapButton then ns.ToggleMinimapButton() end
+  elseif cmd == "test" then
     if arg == "karte" and ns.MapTest then
       ns.MapTest()
     elseif TESTS[arg] then
