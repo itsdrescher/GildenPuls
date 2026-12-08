@@ -86,9 +86,11 @@ end
 -- Toasts
 ---------------------------------------------------------------------------
 local function Layout()
-  for i, t in ipairs(active) do
+  local y = 0
+  for _, t in ipairs(active) do
     t:ClearAllPoints()
-    t:SetPoint("TOP", anchor, "TOP", 0, -(i - 1) * (TOAST_H + SPACING))
+    t:SetPoint("TOP", anchor, "TOP", 0, -y)
+    y = y + (t:GetHeight() or TOAST_H) + SPACING
   end
 end
 
@@ -143,13 +145,15 @@ local function CreateToast()
   t.line1:SetPoint("TOPLEFT", t.title, "BOTTOMLEFT", 0, -3)
   t.line1:SetWidth(TOAST_W - 76)
   t.line1:SetJustifyH("LEFT")
-  t.line1:SetWordWrap(false)
+  t.line1:SetWordWrap(true)               -- lange Namen: Text bricht um statt abgeschnitten zu werden
+  if t.line1.SetMaxLines then t.line1:SetMaxLines(3) end
 
   t.line2 = t:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   t.line2:SetPoint("TOPLEFT", t.line1, "BOTTOMLEFT", 0, -3)
   t.line2:SetWidth(TOAST_W - 76)
   t.line2:SetJustifyH("LEFT")
-  t.line2:SetWordWrap(false)
+  t.line2:SetWordWrap(true)
+  if t.line2.SetMaxLines then t.line2:SetMaxLines(2) end
 
   t:SetScript("OnUpdate", OnToastUpdate)
   t:Hide()
@@ -176,6 +180,10 @@ function ns.ShowToast(ev)
   t:SetBackdropBorderColor(r, g, b, 0.9)
   t.line1:SetText(l1)
   t.line2:SetText(l2 or "")
+  -- Höhe an den (evtl. umgebrochenen) Text anpassen
+  local h = 12 + (t.title:GetStringHeight() or 12) + 3 + (t.line1:GetStringHeight() or 14)
+  if l2 and l2 ~= "" then h = h + 3 + (t.line2:GetStringHeight() or 12) end
+  t:SetHeight(math.max(TOAST_H, h + 10))
 
   t.age = 0
   t:SetAlpha(0)
